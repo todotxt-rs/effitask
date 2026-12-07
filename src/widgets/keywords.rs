@@ -1,117 +1,97 @@
-#![allow(deprecated)]
-
 use gtk::prelude::*;
+use std::collections::BTreeMap;
 
 #[derive(Debug)]
 pub enum MsgInput {
     Add,
     Delete,
-    Edit(Column, gtk::TreePath, String),
-    Set(std::collections::BTreeMap<String, String>),
+    Set(BTreeMap<String, String>),
 }
 
-#[derive(Debug)]
-pub enum MsgOutput {
-    Updated(std::collections::BTreeMap<String, String>),
+macro_rules! column {
+    ($ident:ident, $field:ident) => {
+        struct $ident;
+
+        impl relm4::typed_view::column::RelmColumn for $ident {
+            type Root = gtk::EditableLabel;
+            type Widgets = ();
+            type Item = Row;
+
+            const COLUMN_NAME: &'static str = stringify!($field);
+
+            fn setup(_: &gtk::ListItem) -> (Self::Root, Self::Widgets) {
+                let label = gtk::EditableLabel::new("");
+                label.set_hexpand(true);
+
+                (label, ())
+            }
+
+            fn bind(item: &mut Self::Item, _widgets: &mut Self::Widgets, root: &mut Self::Root) {
+                use relm4::RelmObjectExt as _;
+
+                root.add_binding(&item.$field, "text");
+            }
+        }
+    };
 }
 
+column!(NameColumn, name);
+column!(ValueColumn, value);
+
+#[derive(Default)]
+struct Row {
+    value: relm4::binding::StringBinding,
+    name: relm4::binding::StringBinding,
+}
+
+impl Row {
+    fn new(value: &str, name: &str) -> Self {
+        Self {
+            value: relm4::binding::StringBinding::new(value),
+            name: relm4::binding::StringBinding::new(name),
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Model {
-    keywords: std::collections::BTreeMap<gtk::TreePath, (String, String)>,
-}
-
-#[repr(u32)]
-#[derive(Clone, Debug)]
-pub enum Column {
-    Name = 0,
-    Value = 1,
-}
-
-impl From<Column> for u32 {
-    fn from(column: Column) -> Self {
-        unsafe { std::mem::transmute(column) }
-    }
-}
-
-impl From<Column> for i32 {
-    fn from(column: Column) -> Self {
-        unsafe { std::mem::transmute(column) }
-    }
+    typed_column_view: relm4::typed_view::column::TypedColumnView<Row, gtk::MultiSelection>,
 }
 
 impl Model {
-    fn add(&mut self, widgets: &ModelWidgets) {
-        let iter = widgets.store.append();
-        let path = widgets.store.path(&iter);
-        let column = widgets.tree_view.column(Column::Name.into());
+    pub fn keywords(&self) -> BTreeMap<String, String> {
+        let mut btree = BTreeMap::new();
 
-        self.keywords
-            .insert(path.clone(), (String::new(), String::new()));
-        gtk::prelude::TreeViewExt::set_cursor(&widgets.tree_view, &path, column.as_ref(), true);
-    }
-
-    fn delete(&mut self, widgets: &ModelWidgets, sender: relm4::ComponentSender<Self>) {
-        let selection = widgets.tree_view.selection();
-        let (rows, _) = selection.selected_rows();
-        let references = rows
-            .iter()
-            .map(|x| gtk::TreeRowReference::new(&widgets.store, x));
-
-        for reference in references.flatten() {
-            if let Some(path) = reference.path() {
-                self.keywords.remove(&path);
-                if let Some(iter) = widgets.store.iter(&path) {
-                    widgets.store.remove(&iter);
-                }
-            }
+        for item in self.typed_column_view.iter() {
+            btree.insert(item.borrow().value.value(), item.borrow().name.value());
         }
 
-        sender.output(MsgOutput::Updated(self.keywords())).ok();
+        btree
     }
 
-    fn edit(
-        &mut self,
-        widgets: &ModelWidgets,
-        sender: relm4::ComponentSender<Self>,
-        column: Column,
-        path: &gtk::TreePath,
-        new_text: &str,
-    ) {
-        if let Some(keyword) = self.keywords.get_mut(path) {
-            match column {
-                Column::Name => keyword.0 = new_text.to_string(),
-                Column::Value => keyword.1 = new_text.to_string(),
-            }
+    fn add(&mut self) {
+        self.typed_column_view.append(Row::default());
+    }
+
+    fn delete(&mut self) {
+        let selection = &self.typed_column_view.selection_model;
+        let bitset = selection.selection();
+        let Some((iter, item)) = gtk::BitsetIter::init_first(&bitset) else {
+            return;
+        };
+
+        self.typed_column_view.remove(item);
+
+        for item in iter {
+            self.typed_column_view.remove(item);
         }
-
-        let iter = widgets.store.iter(path).unwrap();
-        widgets
-            .store
-            .set_value(&iter, column.into(), &new_text.to_value());
-
-        sender.output(MsgOutput::Updated(self.keywords())).ok();
     }
 
-    fn keywords(&self) -> std::collections::BTreeMap<String, String> {
-        self.keywords.values().cloned().collect()
-    }
+    fn set(&mut self, keywords: BTreeMap<String, String>) {
+        self.typed_column_view.clear();
 
-    fn set(&mut self, widgets: &ModelWidgets, tags: std::collections::BTreeMap<String, String>) {
-        self.keywords.clear();
-        widgets.store.clear();
-
-        for (name, value) in tags {
-            let iter = widgets.store.append();
-
-            widgets
-                .store
-                .set_value(&iter, Column::Name.into(), &name.to_value());
-            widgets
-                .store
-                .set_value(&iter, Column::Value.into(), &value.to_value());
-
-            let path = widgets.store.path(&iter);
-
-            self.keywords.insert(path, (name, value));
+        for (name, value) in keywords {
+            self.typed_column_view.append(Row::new(&name, &value));
         }
     }
 }
@@ -119,90 +99,41 @@ impl Model {
 #[relm4::component(pub)]
 impl relm4::Component for Model {
     type CommandOutput = ();
-    type Init = std::collections::BTreeMap<String, String>;
+    type Init = BTreeMap<String, String>;
     type Input = MsgInput;
-    type Output = MsgOutput;
+    type Output = ();
 
     fn init(
         _: Self::Init,
         root: Self::Root,
         sender: relm4::ComponentSender<Self>,
     ) -> relm4::ComponentParts<Self> {
-        use gtk::glib::clone;
+        let mut typed_column_view = relm4::typed_view::column::TypedColumnView::new();
+        typed_column_view.append_column::<NameColumn>();
+        typed_column_view.append_column::<ValueColumn>();
 
-        let columns = vec![
-            gtk::glib::types::Type::STRING,
-            gtk::glib::types::Type::STRING,
-        ];
+        let model = Self { typed_column_view };
 
-        let model = Self {
-            keywords: std::collections::BTreeMap::new(),
-        };
+        let column_view = &model.typed_column_view.view;
 
         let widgets = view_output!();
-
-        widgets
-            .tree_view
-            .selection()
-            .set_mode(gtk::SelectionMode::Multiple);
-
-        let column = gtk::TreeViewColumn::new();
-        column.set_title("name");
-        widgets.tree_view.append_column(&column);
-
-        let cell = gtk::CellRendererText::new();
-        cell.set_editable(true);
-        cell.connect_edited(clone!(
-            #[strong]
-            sender,
-            move |_, path, new_text| sender.input(MsgInput::Edit(
-                Column::Name,
-                path,
-                new_text.to_string()
-            ))
-        ));
-
-        gtk::prelude::CellLayoutExt::pack_start(&column, &cell, true);
-        column.add_attribute(&cell, "text", Column::Name.into());
-
-        let column = gtk::TreeViewColumn::new();
-        column.set_title("value");
-        widgets.tree_view.append_column(&column);
-
-        let cell = gtk::CellRendererText::new();
-        cell.set_editable(true);
-        cell.connect_edited(clone!(
-            #[strong]
-            sender,
-            move |_, path, new_text| sender.input(MsgInput::Edit(
-                Column::Value,
-                path,
-                new_text.to_string()
-            ))
-        ));
-
-        gtk::prelude::CellLayoutExt::pack_start(&column, &cell, true);
-        column.add_attribute(&cell, "text", Column::Value.into());
 
         relm4::ComponentParts { model, widgets }
     }
 
     fn update_with_view(
         &mut self,
-        widgets: &mut Self::Widgets,
+        _: &mut Self::Widgets,
         msg: Self::Input,
-        sender: relm4::ComponentSender<Self>,
+        _: relm4::ComponentSender<Self>,
         _: &Self::Root,
     ) {
         use MsgInput::*;
 
         match msg {
-            Add => self.add(widgets),
-            Delete => self.delete(widgets, sender),
-            Edit(ref column, ref path, ref new_text) => {
-                self.edit(widgets, sender, column.clone(), path, new_text)
-            }
-            Set(keywords) => self.set(widgets, keywords),
+            Add => self.add(),
+            Delete => self.delete(),
+            Set(keywords) => self.set(keywords),
         }
     }
 
@@ -213,14 +144,10 @@ impl relm4::Component for Model {
                 set_height_request: 150,
                 set_policy: (gtk::PolicyType::Never, gtk::PolicyType::Automatic),
 
-                #[name = "tree_view"]
-                gtk::TreeView {
-                    set_headers_visible: true,
+                #[local_ref]
+                column_view -> gtk::ColumnView {
                     set_hexpand: true,
                     set_vexpand: true,
-                    #[wrap(Some)]
-                    #[name = "store"]
-                    set_model = &gtk::ListStore::new(&columns),
                 },
             },
             gtk::ActionBar {

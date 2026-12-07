@@ -6,7 +6,6 @@ pub enum MsgInput {
     Ok,
     Set(Box<crate::tasks::Task>),
     UpdateDate(DateType, Option<jiff::civil::Date>),
-    UpdateKeywords(std::collections::BTreeMap<String, String>),
     UpdatePriority(todo_txt::Priority),
     UpdateRecurrence(Option<todo_txt::task::Recurrence>),
 }
@@ -77,11 +76,7 @@ impl relm4::Component for Model {
 
         let keywords = crate::widgets::keywords::Model::builder()
             .launch(init.tags.clone())
-            .forward(sender.input_sender(), |output| match output {
-                crate::widgets::keywords::MsgOutput::Updated(keywords) => {
-                    MsgInput::UpdateKeywords(keywords)
-                }
-            });
+            .detach();
 
         let finish = crate::widgets::calendar::Model::builder()
             .launch("Completed")
@@ -147,6 +142,7 @@ impl relm4::Component for Model {
                 self.task.note = widgets.buffer.text(&start, &end, true).to_string().into();
                 self.task.subject = widgets.subject.text().to_string();
                 self.task.flagged = widgets.flagged.is_active();
+                self.task.tags = self.keywords.model().keywords();
 
                 sender
                     .output(MsgOutput::Done(Box::new(self.task.clone())))
@@ -176,7 +172,6 @@ impl relm4::Component for Model {
                 self.task = *task;
             }
             UpdateDate(date_type, date) => self.update_date(date_type, date),
-            UpdateKeywords(keywords) => self.task.tags = keywords,
             UpdatePriority(priority) => self.task.priority = priority,
             UpdateRecurrence(recurrence) => self.task.recurrence = recurrence,
         }
