@@ -1,31 +1,10 @@
-#![allow(deprecated)]
-
 use gtk::prelude::*;
+use gtk::{gio, glib};
 use relm4::ComponentController as _;
-
-#[repr(u32)]
-enum Column {
-    Title = 0,
-    Raw = 1,
-    Progress = 2,
-    Tooltip = 3,
-}
-
-impl From<Column> for u32 {
-    fn from(column: Column) -> u32 {
-        unsafe { std::mem::transmute(column) }
-    }
-}
-
-impl From<Column> for i32 {
-    fn from(column: Column) -> i32 {
-        unsafe { std::mem::transmute(column) }
-    }
-}
 
 #[derive(Debug)]
 pub enum MsgInput {
-    SelectionChange,
+    SelectionChange(Vec<u32>),
     UpdateFilters(Vec<(String, (u32, u32))>),
     UpdateTasks(Vec<crate::tasks::Task>),
 }
@@ -38,93 +17,52 @@ pub enum MsgOutput {
 }
 
 pub struct Model {
-    filters: std::collections::BTreeMap<gtk::TreePath, String>,
+    filters: crate::Graph,
     tasks: relm4::Controller<super::tasks::Model>,
 }
 
 impl Model {
     fn update_filters(&mut self, widgets: &ModelWidgets, filters: Vec<(String, (u32, u32))>) {
-        let selection = widgets.tree_view.selection();
-        let (paths, _) = selection.selected_rows();
+        let Some(selection) = widgets
+            .list_view
+            .model()
+            .and_downcast::<gtk::MultiSelection>()
+        else {
+            return;
+        };
 
-        self.filters.clear();
-        widgets.store.clear();
-        let mut root = std::collections::HashMap::new();
+        let Some(model) = selection.model().and_downcast::<gtk::TreeListModel>() else {
+            return;
+        };
 
-        for filter in filters {
-            self.append(widgets, &mut root, filter);
+        let Ok(store) = model.model().downcast::<gio::ListStore>() else {
+            return;
+        };
+
+        self.filters = crate::Graph::from(filters);
+
+        store.remove_all();
+
+        for node in &self.filters.nodes {
+            store.append(&glib::BoxedAnyObject::new(node.clone()));
         }
-
-        widgets.tree_view.expand_all();
-
-        for path in paths {
-            gtk::prelude::TreeViewExt::set_cursor(&widgets.tree_view, &path, None, false);
-        }
-    }
-
-    fn append(
-        &mut self,
-        widgets: &ModelWidgets,
-        root: &mut std::collections::HashMap<String, gtk::TreeIter>,
-        filter: (String, (u32, u32)),
-    ) {
-        let separator = '\\';
-        let (filter, (done, total)) = filter;
-        let progress = (done as f32 / total as f32) * 100.;
-        let f = filter.clone();
-
-        let mut levels: Vec<_> = f.split(separator).collect();
-        let title = levels.pop().unwrap();
-
-        let parent = levels.join(&separator.to_string());
-
-        if !parent.is_empty() && root.get(&parent).is_none() {
-            self.append(widgets, root, (parent.clone(), (0, 0)));
-        }
-
-        let row = widgets.store.append(root.get(&parent));
-
-        widgets
-            .store
-            .set_value(&row, Column::Title.into(), &title.to_value());
-        widgets
-            .store
-            .set_value(&row, Column::Raw.into(), &filter.to_value());
-        widgets
-            .store
-            .set_value(&row, Column::Progress.into(), &progress.to_value());
-
-        let tooltip = format!("{done}/{total}");
-        widgets
-            .store
-            .set_value(&row, Column::Tooltip.into(), &tooltip.to_value());
-
-        root.insert(filter.clone(), row);
-
-        let path = widgets.store.path(&row);
-        self.filters.insert(path, filter);
     }
 
     fn update_tasks(&self, tasks: Vec<crate::tasks::Task>) {
         self.tasks.emit(super::tasks::MsgInput::Update(tasks));
     }
 
-    fn select_range(treeview: &gtk::TreeView, path: &gtk::TreePath) {
-        let model = treeview.model().unwrap();
+    fn tree_list_create(item: &glib::Object) -> Option<gio::ListModel> {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
 
-        let start = path;
-        let start_iter = model.iter(path).unwrap();
+        let row = item.downcast_ref::<glib::BoxedAnyObject>()?;
+        let node = row.borrow::<crate::graph::Node>();
 
-        let n_child = model.iter_n_children(Some(&start_iter));
-
-        if n_child > 0 {
-            let end_iter = model
-                .iter_nth_child(Some(&start_iter), n_child - 1)
-                .unwrap();
-            let end = model.path(&end_iter);
-
-            treeview.selection().select_range(start, &end);
+        for child in &node.children {
+            store.append(&glib::BoxedAnyObject::new(child.clone()));
         }
+
+        Some(store.upcast())
     }
 }
 
@@ -147,36 +85,95 @@ impl relm4::Component for Model {
                 super::task::MsgOutput::Edit(task) => MsgOutput::Edit(task),
             });
 
-        let columns = vec![
-            gtk::glib::types::Type::STRING,
-            gtk::glib::types::Type::STRING,
-            gtk::glib::types::Type::U32,
-            gtk::glib::types::Type::STRING,
-        ];
-
         let model = Self {
             tasks,
-            filters: std::collections::BTreeMap::new(),
+            filters: crate::Graph::new(),
         };
 
         let widgets = view_output!();
 
-        let selection = widgets.tree_view.selection();
-        selection.set_mode(gtk::SelectionMode::Multiple);
-        selection.connect_changed(move |_| {
-            sender.input(MsgInput::SelectionChange);
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let tree_list_model = gtk::TreeListModel::new(store, false, true, Self::tree_list_create);
+        let selection = gtk::MultiSelection::new(Some(tree_list_model));
+        selection.connect_selection_changed(move |selection, _, _| {
+            let mut filters = Vec::new();
+            let bitset = selection.selection();
+            let Some((iter, item)) = gtk::BitsetIter::init_first(&bitset) else {
+                sender.input(MsgInput::SelectionChange(filters));
+                return;
+            };
+
+            filters.push(item);
+            for item in iter {
+                filters.push(item);
+            }
+
+            sender.input(MsgInput::SelectionChange(filters));
         });
 
-        let column = gtk::TreeViewColumn::new();
-        widgets.tree_view.append_column(&column);
+        widgets.list_view.set_model(Some(&selection));
 
-        let cell = gtk::CellRendererProgress::new();
-        cell.set_text_xalign(0.);
-        gtk::prelude::CellLayoutExt::pack_start(&column, &cell, true);
-        column.add_attribute(&cell, "text", Column::Title.into());
-        column.add_attribute(&cell, "value", Column::Progress.into());
+        let factory = gtk::SignalListItemFactory::new();
+        factory.connect_setup(|_, object| {
+            let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
 
-        widgets.tree_view.set_tooltip_column(Column::Tooltip.into());
+            let expander = gtk::TreeExpander::new();
+            list_item.set_child(Some(&expander));
+
+            let vbox = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            expander.set_child(Some(&vbox));
+
+            let label = gtk::Label::new(None);
+            vbox.append(&label);
+
+            let progress = gtk::ProgressBar::new();
+            vbox.append(&progress);
+        });
+        factory.connect_bind(|_, object| {
+            let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+
+            let Some(row) = list_item.item().and_downcast::<gtk::TreeListRow>() else {
+                return;
+            };
+
+            let Some(item) = row.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+
+            let Some(expander) = list_item.child().and_downcast::<gtk::TreeExpander>() else {
+                return;
+            };
+
+            let Some(vbox) = expander.child().and_downcast::<gtk::Box>() else {
+                return;
+            };
+
+            let Some(label) = vbox.first_child().and_downcast::<gtk::Label>() else {
+                return;
+            };
+
+            let Some(progress) = vbox.last_child().and_downcast::<gtk::ProgressBar>() else {
+                return;
+            };
+
+            let node = item.borrow::<crate::graph::Node>();
+
+            expander.set_list_row(Some(&row));
+
+            if node.children.is_empty() {
+                expander.set_hide_expander(true);
+            }
+
+            label.set_text(&node.title());
+            label.set_tooltip_text(Some(&node.tooltip()));
+
+            progress.set_fraction(node.progress());
+        });
+        widgets.list_view.set_factory(Some(&factory));
 
         relm4::ComponentParts { model, widgets }
     }
@@ -191,22 +188,33 @@ impl relm4::Component for Model {
         use MsgInput::*;
 
         match msg {
-            SelectionChange => {
-                let mut filters = Vec::new();
+            SelectionChange(selections) => {
+                let Some(selection) = widgets
+                    .list_view
+                    .model()
+                    .and_downcast::<gtk::MultiSelection>()
+                else {
+                    return;
+                };
 
-                let (paths, _) = widgets.tree_view.selection().selected_rows();
+                let Some(model) = selection.model().and_downcast::<gtk::TreeListModel>() else {
+                    return;
+                };
 
-                for path in paths {
-                    match self.filters.get(&path) {
-                        Some(value) => filters.push(value.clone()),
-                        None => continue,
-                    };
-                }
+                let filters = selections
+                    .into_iter()
+                    .filter_map(|x| {
+                        let row = model.row(x)?;
+                        let item = row.item().and_downcast::<glib::BoxedAnyObject>()?;
+
+                        Some(item.borrow::<crate::graph::Node>().filter.clone())
+                    })
+                    .collect();
 
                 sender.output(MsgOutput::Filters(filters)).ok();
             }
-            UpdateFilters(filters) => self.update_filters(widgets, filters),
             UpdateTasks(tasks) => self.update_tasks(tasks),
+            UpdateFilters(filters) => self.update_filters(widgets, filters),
         }
     }
 
@@ -220,15 +228,9 @@ impl relm4::Component for Model {
             set_start_child = &gtk::ScrolledWindow {
                 set_policy: (gtk::PolicyType::Never, gtk::PolicyType::Automatic),
 
-                #[name = "tree_view"]
-                gtk::TreeView {
-                    set_enable_tree_lines: true,
-                    set_headers_visible: false,
-                    #[wrap(Some)]
-                    #[name = "store"]
-                    set_model = &gtk::TreeStore::new(&columns),
-
-                    connect_row_activated => |treeview, path, _| Self::select_range(treeview, path),
+                #[name = "list_view"]
+                gtk::ListView {
+                    //connect_row_activated => |treeview, path, _| Self::select_range(treeview, path),
                 },
             },
             #[wrap(Some)]

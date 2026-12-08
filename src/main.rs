@@ -5,6 +5,7 @@ mod done;
 mod edit;
 mod filter;
 mod flag;
+mod graph;
 mod inbox;
 mod logger;
 mod search;
@@ -12,6 +13,7 @@ mod tasks;
 mod widgets;
 
 use filter::Filter;
+use graph::Graph;
 
 fn main() {
     human_panic::setup_panic!();

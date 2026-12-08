@@ -20,8 +20,8 @@ notebook tabs tab:checked {
     border-radius: 3px;
 }
 
-expander {
-    font-size: 30px;
+treeexpander {
+    font-size: 25px;
 }
 
 arrow {
