@@ -48,15 +48,23 @@ impl Node {
     }
 
     pub fn progress(&self) -> f64 {
-        self.done as f64 / self.total as f64
+        self.done() as f64 / self.total() as f64
     }
 
     pub fn tooltip(&self) -> String {
-        format!("{}/{}", self.done, self.total)
+        format!("{}/{}", self.done(), self.total())
     }
 
     pub fn is_root(&self) -> bool {
         !self.filter.contains(Self::SEPARATOR)
+    }
+
+    fn done(&self) -> u32 {
+        self.children.iter().map(Self::done).sum::<u32>() + self.done
+    }
+
+    fn total(&self) -> u32 {
+        self.children.iter().map(Self::total).sum::<u32>() + self.total
     }
 }
 
@@ -116,7 +124,17 @@ mod test {
         ];
 
         let graph = crate::Graph::from(filters);
-        dbg!(&graph);
         assert_eq!(graph.nodes.len(), 2);
+    }
+
+    #[test]
+    fn progress() {
+        let filters = vec![
+            ("Galactica\\Repairs".to_string(), (1, 4)),
+            ("PeaceProject".to_string(), (0, 1)),
+        ];
+
+        let graph = crate::Graph::from(filters);
+        assert_eq!(graph.nodes[0].tooltip(), "1/4");
     }
 }
