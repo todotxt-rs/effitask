@@ -48,6 +48,10 @@ impl Node {
     }
 
     pub fn progress(&self) -> f64 {
+        if self.total() == 0 {
+            return 1.;
+        }
+
         self.done() as f64 / self.total() as f64
     }
 
