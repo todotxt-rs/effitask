@@ -1,5 +1,3 @@
-#![warn(warnings)]
-
 mod agenda;
 mod application;
 mod date;
