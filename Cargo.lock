@@ -1668,9 +1668,9 @@ dependencies = [
 
 [[package]]
 name = "todo-txt"
-version = "5.0.0"
+version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "174a1eba82074edc61929d826a3101142ca0e37a42b9bd721482d07c00728dde"
+checksum = "b0e3a30807a14dacaad2cdbdf8585846b4b0f5a3144e58a5da52efdaa8336c6a"
 dependencies = [
  "envir",
  "jiff",
